@@ -485,9 +485,24 @@ func rotateDo(method, url string, headers map[string]string, body []byte, proxyU
 // 就清零。之前保活 401 一概不管，死号一直显示健康、继续被挑中（#106）。
 func rotateAllAccounts() time.Duration {
 	next := defaultRotateInterval
+	rotated := map[string]bool{} // 这一轮已经续过的会话：同会话的多条账号只打一次 RotateCookies
 	for _, a := range accountList() {
 		if a.Status != "enabled" {
 			continue
+		}
+		// 同会话（SAPISID + __Secure-1PSID 相同）的多条账号共用一份 __Secure-1PSIDTS：
+		// 一条续成功后 updateAccountCookie 会把新 cookie 同步给其它行，这里按会话去重，
+		// 一轮只轮转一次；否则后面的行拿旧票去续会 401，还会把失败计数加上去。
+		ident := cookieIdentity(a.Cookie)
+		if rotated[ident] {
+			continue
+		}
+		// 取库里最新的 cookie：排在前面、同会话的号可能刚轮转过并把新 cookie 同步过来了。
+		if fresh := accountByID(a.ID); fresh != nil {
+			a = *fresh
+			if a.Status != "enabled" {
+				continue
+			}
 		}
 		iv, _, err := rotateAccount(a)
 		if err != nil {
@@ -499,6 +514,7 @@ func rotateAllAccounts() time.Duration {
 			}
 			continue
 		}
+		rotated[ident] = true
 		if iv > 0 {
 			next = iv
 		}

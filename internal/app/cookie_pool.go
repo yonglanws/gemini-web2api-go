@@ -890,6 +890,36 @@ func updateAccountCookie(id int64, cookie string) {
 		}
 	}
 	_, _ = getDB().Exec(`UPDATE accounts SET cookie=? WHERE id=?`, cookie, id)
+	propagateSessionCookie(id, cookie)
+}
+
+// propagateSessionCookie 把刷新后的 cookie 同步给同一浏览器会话的其它账号行。
+//
+// 同一个浏览器里登了多个 Google 号时（账号序号 /u/N 区分），这些行共用同一串 cookie，
+// __Secure-1PSIDTS 是会话级的：任何一行轮转成功后旧票就作废，别的行还拿着旧票，
+// 下一次保活 / 请求就是 401。所以刷新结果要写回同会话（SAPISID + __Secure-1PSID 相同）
+// 的所有行，否则多号共用一个浏览器会话时只有一个号能续命。
+func propagateSessionCookie(sourceID int64, cookie string) {
+	ident := cookieIdentity(cookie)
+	rows, err := getDB().Query(`SELECT id, cookie FROM accounts WHERE id<>?`, sourceID)
+	if err != nil {
+		return
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var c string
+		if rows.Scan(&id, &c) != nil {
+			continue
+		}
+		if cookieIdentity(c) == ident {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		_, _ = getDB().Exec(`UPDATE accounts SET cookie=? WHERE id=?`, cookie, id)
+	}
 }
 
 // markXSRFFailure 记一次取 XSRF（抓 /app）失败：是 cookie 的错才累加失败计数，

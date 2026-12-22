@@ -327,3 +327,56 @@ func TestRotateSendsSIDCCWithoutPSID(t *testing.T) {
 		t.Fatalf("没有 __Secure-1PSID 时要发 SIDCC 那条，实际 %d 次", up.sidccRequests)
 	}
 }
+
+// 同一浏览器会话的多条账号（同一串 cookie、不同 authuser）共用一份 __Secure-1PSIDTS：
+// 一条轮转后新 cookie 要同步给同会话的其它行，否则其它行还拿着旧票，下一次保活/请求 401。
+func TestUpdateAccountCookiePropagatesToSameSessionRows(t *testing.T) {
+	const base = "SAPISID=sess; __Secure-1PSID=psid; __Secure-1PSIDTS=oldts"
+	a1 := addRotateTestAccount(t, base)
+	a2 := addRotateTestAccount(t, base)
+	other := addRotateTestAccount(t, "SAPISID=other; __Secure-1PSID=psid2; __Secure-1PSIDTS=ots")
+	if err := accountSetAuthUser(a2.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	updated := "SAPISID=sess; __Secure-1PSID=psid; __Secure-1PSIDTS=newts"
+	updateAccountCookie(a1.ID, updated)
+	for _, id := range []int64{a1.ID, a2.ID} {
+		if c := accountByID(id).Cookie; c != updated {
+			t.Fatalf("同会话账号 #%d 的 cookie 应同步为 %q，实际 %q", id, updated, c)
+		}
+	}
+	if c := accountByID(other.ID).Cookie; strings.Contains(c, "newts") {
+		t.Fatalf("不同会话的账号不该被改写: %q", c)
+	}
+}
+
+// 同一会话的两条账号一轮保活只打一次 RotateCookies：第一条续成功后新 cookie 同步给
+// 第二条，第二条不能再拿旧票去续（会 401，还加失败计数）。
+func TestRotateAllAccountsRotatesSharedSessionOnce(t *testing.T) {
+	up := &fakeRotateUpstream{sentinelStatus: 200}
+	old := rotateTransport
+	sentinelCalls := 0
+	rotateTransport = func(method, url string, headers map[string]string, body []byte, proxyURL string) (int, []string, []byte, error) {
+		if method == "POST" && string(body) == rotate1PSIDTSBody {
+			sentinelCalls++
+		}
+		return up.do(method, url, headers, body, proxyURL)
+	}
+	t.Cleanup(func() { rotateTransport = old })
+
+	const cookie = "SAPISID=sess2; __Secure-1PSID=psid2; __Secure-1PSIDTS=oldts"
+	a1 := addRotateTestAccount(t, cookie)
+	a2 := addRotateTestAccount(t, cookie)
+	if err := accountSetAuthUser(a2.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	rotateAllAccounts()
+	if sentinelCalls != 1 {
+		t.Fatalf("同会话两条账号一轮应只打一次哨兵，实际 %d 次", sentinelCalls)
+	}
+	for _, id := range []int64{a1.ID, a2.ID} {
+		if c := accountByID(id).Cookie; !strings.Contains(c, "__Secure-1PSIDTS=newts") {
+			t.Fatalf("账号 #%d 的 cookie 应刷新并同步为含 newts 的版本，实际 %q", id, c)
+		}
+	}
+}
