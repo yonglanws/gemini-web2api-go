@@ -184,6 +184,14 @@ func TestModelDowngraded(t *testing.T) {
 		{"gemini-4-hydrogen", "3.5 Flash-Lite", true},
 		{"gemini-4-hydrogen-thinking", "4 Argon High", true},
 		{"gemini-4-hydrogen", "4 Hydrogenium", true},
+		// 2026-12-18 起 Google 把 4 Hydrogen 改名 Helium（#187）：自报 Helium / Helium High 不算降级
+		{"gemini-4-hydrogen", "Helium", false},
+		{"gemini-4-hydrogen", "Helium High", false},
+		{"gemini-4-hydrogen-thinking", "Helium High", false},
+		{"gemini-3.6-flash", "Helium", false},
+		{"gemini-3.8-flash-thinking", "Helium High", false},
+		// 仍要断在词边界：Heliumium 不是 Helium
+		{"gemini-4-hydrogen", "Heliumium", true},
 		// 2026-10-24 实测：无 Argon 权限的号请求 Argon，自报 3.5 Flash-Lite
 		{"gemini-4-argon", "3.5 Flash-Lite", true},
 		// 同日实测：免费号请求 3.8，自报 3.6 Flash
