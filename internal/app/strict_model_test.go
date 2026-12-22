@@ -192,6 +192,22 @@ func TestModelDowngraded(t *testing.T) {
 		{"gemini-3.8-flash-thinking", "Helium High", false},
 		// 仍要断在词边界：Heliumium 不是 Helium
 		{"gemini-4-hydrogen", "Heliumium", true},
+		// #176（2026-12-18 实测）：上游省掉代际前缀，回报 "Neon" / "Neon High"、"Carbon High"、"Hydrogen"
+		{"gemini-4-neon", "Neon", false},
+		{"gemini-4-neon-thinking", "Neon High", false},
+		{"gemini-3.1-pro", "Neon", false},
+		{"gemini-3.1-pro-thinking", "Neon High", false},
+		{"gemini-4-carbon", "Carbon High", false},
+		{"gemini-4-hydrogen", "Hydrogen", false},
+		// 去掉前缀后仍要断在词边界、仍要认出别的档位
+		{"gemini-4-neon", "Neonate", true},
+		{"gemini-4-neon", "Helium", true},
+		{"gemini-4-neon", "Hydrogen", true},
+		{"gemini-4-hydrogen", "Neon High", true},
+		{"gemini-4-carbon", "Neon", true},
+		// 带小数点的版本号不放宽："Pro" / "Flash" 不能当成 3.1 Pro / 3.6 Flash
+		{"gemini-3.1-pro", "Pro", true},
+		{"gemini-3.6-flash", "Flash", true},
 		// 2026-10-24 实测：无 Argon 权限的号请求 Argon，自报 3.5 Flash-Lite
 		{"gemini-4-argon", "3.5 Flash-Lite", true},
 		// 同日实测：免费号请求 3.8，自报 3.6 Flash
