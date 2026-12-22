@@ -48,11 +48,13 @@ type quotaBucket struct {
 }
 
 type accountQuotaView struct {
-	ID      int64         `json:"id"`
-	Label   string        `json:"label"`
-	Tier    int           `json:"tier"`
-	Buckets []quotaBucket `json:"buckets"`
-	Error   string        `json:"error,omitempty"`
+	ID        int64         `json:"id"`
+	Label     string        `json:"label"`
+	AuthUser  int           `json:"authuser,omitempty"`
+	ProxyName string        `json:"proxy_name,omitempty"`
+	Tier      int           `json:"tier"`
+	Buckets   []quotaBucket `json:"buckets"`
+	Error     string        `json:"error,omitempty"`
 }
 
 func quotaWindowName(kind int) string {
@@ -122,7 +124,8 @@ func parseQuotaBuckets(body string, now time.Time) (int, []quotaBucket) {
 }
 
 func quotaFor(a CookieAccount, now time.Time) accountQuotaView {
-	v := accountQuotaView{ID: a.ID, Label: accountDisplayName(&a), Buckets: []quotaBucket{}}
+	v := accountQuotaView{ID: a.ID, Label: accountDisplayName(&a), AuthUser: a.AuthUser,
+		ProxyName: proxyNameByID(a.ProxyID), Buckets: []quotaBucket{}}
 	var xsrfErr error
 	err := viaSlot(a, func(proxyURL string) error {
 		xsrf, err := getXSRF(a.Cookie, a.AuthUser, proxyURL)

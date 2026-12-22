@@ -365,6 +365,20 @@
   /* 导入 Cookie 的 JSON 框要宽一点，窄屏下别把弹窗撑爆 */
   .modal.wide { width: min(620px, 94vw); }
 
+  /* 账号额度页 */
+  .q-acct { padding: 14px 0; border-bottom: 1px solid var(--outline-soft); }
+  .q-acct:first-of-type { padding-top: 4px; }
+  .q-acct:last-child { border-bottom: none; padding-bottom: 2px; }
+  .q-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .q-name { font-size: 14px; font-weight: 500; }
+  .q-id { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .q-buckets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 20px; }
+  .q-bucket-title { display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+                    font-size: 12.5px; color: var(--text-2); margin-bottom: 6px; }
+  .q-num { font-family: var(--mono); font-size: 12px; color: var(--text); }
+  .q-extra { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .q-err { color: var(--fail); font-size: 12.5px; }
+
   @media (max-width: 1100px) { .grid-main { grid-template-columns: 1fr; } }
   @media (max-width: 900px) {
     #app { flex-direction: column; }
@@ -704,6 +718,7 @@ const pages = {
           <span class="controls">
             ${deadN > 0 ? '<span class="badge fail" style="margin-right:8px" title="' + t('这些号鉴权在失败，多半 cookie 过期了，建议用 Firefox 重新导出') + '">' + deadN + ' ' + t('疑似失效') + '</span>' : ''}
             <span class="badge ${data.enabled > 0 ? 'ok' : 'muted'}" style="margin-right:8px">${LANG === 'en' ? (data.enabled || 0) + ' active / ' + (data.total || 0) + ' total' : (data.enabled || 0) + ' 启用 / ' + (data.total || 0) + ' 共'}</span>
+            <button class="btn muted" style="margin-right:8px" onclick="switchPage('quota')" title="查看每个号的 5 小时 / 每周额度">查额度</button>
             <button class="btn muted" style="margin-right:8px" onclick="checkAllCookieAccts(this)" title="对每个号抓一次 /app 看登录态，不发对话、不耗额度">一键检测</button>
             <button class="btn muted" style="margin-right:8px" onclick="deleteDeadCookieAccts()" title="删除自动停用的号，和检测判为失效的号；删除前会列出来让你确认">删除已失效</button>
             <button class="btn" onclick="addCookieAcct()">+ 导入 Cookie</button>
@@ -765,6 +780,78 @@ const pages = {
             </tbody>
           </table>
         </div>
+      </div>
+    `;
+  },
+
+  quota: async () => {
+    const data = await api('api/quota');
+    const en = LANG === 'en';
+    const accts = data.accounts || [];
+    const dur = (sec) => {
+      if (sec == null) return '';
+      if (sec <= 0) return en ? 'now' : '已重置';
+      const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600),
+            m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+      const parts = [];
+      if (d) parts.push(d + (en ? 'd' : ' 天'));
+      if (h) parts.push(h + (en ? 'h' : ' 小时'));
+      if (m) parts.push(m + (en ? 'm' : ' 分'));
+      if (!d && !h && !m) parts.push(s + (en ? 's' : ' 秒'));
+      return parts.slice(0, 2).join(en ? ' ' : '');
+    };
+    const tierBadge = (tier) => {
+      if (tier === -1) return '<span class="badge muted">Workspace</span>';
+      if (tier > 1) return `<span class="badge ok">${en ? 'Paid tier' : '付费档'}</span>`;
+      if (tier === 1) return `<span class="badge warn">${en ? 'Free tier' : '免费档'}</span>`;
+      return `<span class="badge muted">${en ? 'Tier unknown' : '档位未知'}</span>`;
+    };
+    const bucket = (a, kind, title) => {
+      const b = (a.buckets || []).find(x => x.window === kind);
+      if (!b) return `<div class="q-bucket"><div class="q-bucket-title"><span>${title}</span></div>
+        <div class="muted" style="font-size:12px">${en ? 'No data' : '无数据'}</div></div>`;
+      const used = Math.max(0, Math.min(100, Number(b.used_percent) || 0));
+      const rem = Math.round(Number(b.remaining) || 0);
+      const cap = b.capacity != null ? Math.round(Number(b.capacity)) : null;
+      const reset = b.resets_at
+        ? `${fmt.ts(b.resets_at)}${b.resets_in_seconds != null ? '（' + dur(b.resets_in_seconds) + (en ? ' left' : '后') + '）' : ''}`
+        : '—';
+      return `<div class="q-bucket">
+        <div class="q-bucket-title"><span>${title}</span><span class="q-num">${rem}${cap != null ? ' / ' + cap : ''}</span></div>
+        <div class="track"><div class="fill" style="width:${used}%"></div></div>
+        <div class="slot-note">${en ? 'Used ' + used + '% · resets ' : '已用 ' + used + '% · 重置 '}${reset}</div>
+      </div>`;
+    };
+    return `
+      <div class="panel">
+        <h2>${t('账号额度')}
+          <span class="controls">
+            <span class="badge muted">${en ? accts.length + ' accounts' : accts.length + ' 个账号'}</span>
+            <button class="btn muted" onclick="refreshPage()">${t('刷新')}</button>
+          </span>
+        </h2>
+        <p class="lede">${en
+          ? 'Queried live from the same usage API as the Gemini web /usage page (jSf9Qc) every time this page opens; it does not consume chat quota. "5-hour window" is the rolling short-window quota and "Weekly window" is the weekly cap. Google only reports remaining / cap values.'
+          : '每次打开本页实时调用 Gemini 网页 /usage 页面用的同一个用量接口（jSf9Qc）查询，不消耗对话额度。「5 小时窗口」是短周期额度，「每周窗口」是周上限；Google 只返回剩余量与上限。'}</p>
+        ${accts.map(a => {
+          const credits = (a.buckets || []).find(x => x.window === 'overage_credits');
+          const other = (a.buckets || []).filter(x => x.window === 'unknown');
+          return `<div class="q-acct">
+            <div class="q-head">
+              <span class="q-name">${escapeHtml(a.label || '')}</span>
+              <span class="q-id">#${a.id}${a.authuser ? ' · /u/' + a.authuser : ''}${a.proxy_name ? ' · ' + escapeHtml(a.proxy_name) : ''}</span>
+              ${tierBadge(a.tier)}
+            </div>
+            ${a.error ? `<div class="q-err">${escapeHtml(a.error)}</div>` : `
+              <div class="q-buckets">
+                ${bucket(a, '5h', en ? '5-hour window' : '5 小时窗口')}
+                ${bucket(a, 'weekly', en ? 'Weekly window' : '每周窗口')}
+              </div>
+              ${credits ? `<div class="q-extra">${en ? 'Extra credits: ' : '额外积分：'}<b>${Math.round(Number(credits.remaining) || 0)}</b></div>` : ''}
+              ${other.map(o => `<div class="q-extra">${en ? 'Other bucket (kind ' + o.kind + '): ' : '其他额度（kind ' + o.kind + '）：'}${Math.round(Number(o.remaining) || 0)}</div>`).join('')}
+            `}
+          </div>`;
+        }).join('') || `<div class="empty">${en ? 'No enabled accounts with cookies.' : '没有启用的 Cookie 账号。'}</div>`}
       </div>
     `;
   },
@@ -2104,6 +2191,7 @@ const ICONS = {
   about: '<path d="M11 7h2v2h-2V7zm0 4h2v6h-2v-6zm1-9a10 10 0 100 20 10 10 0 000-20zm0 18a8 8 0 110-16 8 8 0 010 16z"/>',
   github: '<path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-1.96c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.17 1.18a11 11 0 015.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.5 11.5 0 0023.5 12C23.5 5.65 18.35.5 12 .5z"/>',
   star: '<path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>',
+  quota: '<path d="M13 2.05v3.03c3.39.49 6 3.4 6 6.92 0 .9-.18 1.75-.48 2.54l2.6 1.53c.56-1.24.88-2.62.88-4.07 0-5.18-3.95-9.45-9-9.95zM12 19c-3.87 0-7-3.13-7-7 0-3.53 2.61-6.43 6-6.92V2.05c-5.06.5-9 4.76-9 9.95 0 5.52 4.47 10 9.99 10 3.31 0 6.24-1.61 8.06-4.09l-2.6-1.53C16.17 17.98 14.21 19 12 19z"/>',
 };
 const NAV = [
   ['dashboard', '概览'],
@@ -2111,12 +2199,13 @@ const NAV = [
   ['logs', '系统日志'],
   ['proxies', '代理池'],
   ['cookies', 'Cookie 池'],
+  ['quota', '额度'],
   ['settings', '设置'],
   ['about', '关于'],
 ];
 const PAGE_TITLES = {
-  dashboard: '概览', requests: '请求记录', logs: '系统日志', proxies: '代理池', cookies: 'Cookie 池', settings: '设置',
-  about: '关于',
+  dashboard: '概览', requests: '请求记录', logs: '系统日志', proxies: '代理池', cookies: 'Cookie 池', quota: '额度',
+  settings: '设置', about: '关于',
 };
 
 function toggleSidebar() {
@@ -2443,6 +2532,10 @@ const I18N_EN = {
   '正在加载日志...': 'Loading logs...',
   '代理池': 'Proxy Pool',
   'Cookie 池': 'Cookie Pool',
+  '额度': 'Quota',
+  '账号额度': 'Account quota',
+  '查额度': 'Quota',
+  '查看每个号的 5 小时 / 每周额度': 'View each account\'s 5-hour / weekly quota',
   '设置': 'Settings',
   '运行中': 'Running',
   '无法连接': 'Disconnected',
