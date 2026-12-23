@@ -44,6 +44,7 @@ func imageFallbackModel(name string) (ModelConfig, error) {
 	case mc.Tool != 0:
 		return ModelConfig{}, fmt.Errorf("%s is not a text model", name)
 	}
+	mc.Name = name
 	return mc, nil
 }
 

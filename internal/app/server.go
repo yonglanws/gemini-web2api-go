@@ -132,7 +132,27 @@ func rejectUnsupported(req map[string]interface{}, messages []map[string]interfa
 	return nil
 }
 
+// callGemini 调上游单轮；strict_model 判定模型被全池降级时，按 model_fallbacks
+// 自动改用降级模型重发（见 model_fallback.go）。
 func callGemini(prompt, latest string, mc ModelConfig, tools []map[string]interface{},
+	images []pendingUpload, onDelta, onReasoning func(string)) (string, []ToolCall, *StreamResult, error) {
+	tried := map[string]bool{}
+	for {
+		text, calls, res, err := callGeminiOnce(prompt, latest, mc, tools, images, onDelta, onReasoning)
+		if err == nil {
+			return text, calls, res, nil
+		}
+		fb, ok := modelFallbackFor(mc, err, res, tried)
+		if !ok {
+			return text, calls, res, err
+		}
+		logf("[fallback] %s 被降级（%v），自动改用 %s 重试", mc.Name, err, fb.Name)
+		tried[mc.Name] = true
+		mc = fb
+	}
+}
+
+func callGeminiOnce(prompt, latest string, mc ModelConfig, tools []map[string]interface{},
 	images []pendingUpload, onDelta, onReasoning func(string)) (string, []ToolCall, *StreamResult, error) {
 	var emitted atomic.Bool
 	if imageFallbackEligible(mc) {

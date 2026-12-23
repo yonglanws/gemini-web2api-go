@@ -80,6 +80,9 @@ type ModelConfig struct {
 	HexID string
 	Mode  int
 	Desc  string
+	// Name 是模型表里的名字（如 gemini-4-neon），resolveModel / imageFallbackModel 填；
+	// model_fallbacks 用它查降级链（见 model_fallback.go）。
+	Name string
 	// Thinking 为真时填 inner[80]=2，即网页 UI 上的「扩展思考」。跟 HexID 正交
 	// —— 三个模型都能开，不是某个专属模型。
 	Thinking bool
@@ -360,6 +363,7 @@ func resolveModel(modelName string) (string, ModelConfig, error) {
 		}
 		return "", ModelConfig{}, fmt.Errorf("unknown model: %s", modelName)
 	}
+	mc.Name = modelName
 	return modelName, mc, nil
 }
 

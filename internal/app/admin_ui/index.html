@@ -1198,6 +1198,8 @@ const RT_GROUPS = [
         hint: '开：服务端自报的模型跟请求的不一致时（通常是这个号这一档额度用完、被静默降级），不把降级后的回答当成功返回，而是换下一个号重试；全池都被降级就回 429 insufficient_quota（code: model_downgraded）。流式在吐出第一个字之前就判断。关：照常返回降级后的回答（默认）' },
       { k: 'strict_model_cooldown_min', label: '降级冷却（分钟）', type: 'int', min: 0, max: 10080,
         hint: '严格模型校验开着时，被降级的号在这个模型上歇多久再用。网页端用量按 5 小时窗口算，默认 300；0=不记，每次请求都重新试' },
+      { k: 'model_fallbacks', label: '模型降级链', type: 'text', wide: true,
+        hint: '严格模型校验开着时，请求的模型被上游降级（这一档额度用完、或全池都在冷却）不直接回 429，而是按这里的配置自动改用降级模型重发。格式：模型=降级模型，多个用逗号分隔，例如 gemini-4-neon=gemini-4-hydrogen。请求的是思考档（-thinking）时会自动换成降级模型对应的思考档。留空=不降级（默认）' },
     ],
   },
   {
@@ -2695,6 +2697,9 @@ const I18N_EN = {
   '降级冷却（分钟）': 'Downgrade cooldown (min)',
   '严格模型校验开着时，被降级的号在这个模型上歇多久再用。网页端用量按 5 小时窗口算，默认 300；0=不记，每次请求都重新试':
     'With strict model check on, how long a downgraded account rests for that model before being used again. Web usage is counted over a 5-hour window, so the default is 300; 0 = do not remember, retry on every request',
+  '模型降级链': 'Model fallback chain',
+  '严格模型校验开着时，请求的模型被上游降级（这一档额度用完、或全池都在冷却）不直接回 429，而是按这里的配置自动改用降级模型重发。格式：模型=降级模型，多个用逗号分隔，例如 gemini-4-neon=gemini-4-hydrogen。请求的是思考档（-thinking）时会自动换成降级模型对应的思考档。留空=不降级（默认）':
+    'With strict model check on, when the requested model is downgraded upstream (quota for that tier is used up, or every account is cooling down), do not return 429 directly — retry with the fallback model configured here. Format: model=fallback-model, comma-separated, e.g. gemini-4-neon=gemini-4-hydrogen. Thinking requests (-thinking) automatically use the fallback model\'s thinking variant. Empty = no fallback (default)',
   '明细保留（天）': 'Detail retention (days)',
   '打印请求日志': 'Log requests',
   '同一时刻最多几个请求在飞，0=不限': 'Max requests in flight at once. 0 = unlimited',

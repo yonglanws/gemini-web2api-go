@@ -633,7 +633,28 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 //   - 没命中 → 新建会话，首轮发全量拼接的历史（含 tools 指令，把当前上下文交给服务端）。
 //
 // 支持 tools（续接里也解析 ```tool_call``` 围栏）；图片走原单轮路径（callGemini）。
+// callGeminiConv 调上游多轮；strict_model 判定模型被全池降级时，按 model_fallbacks
+// 自动改用降级模型重发（新会话，见 model_fallback.go）。
 func callGeminiConv(messages []map[string]interface{}, mc ModelConfig,
+	tools []map[string]interface{}, toolChoice interface{},
+	onDelta, onReasoning func(string), options ...conversationOptions) (string, []ToolCall, *StreamResult, error) {
+	tried := map[string]bool{}
+	for {
+		text, calls, res, err := callGeminiConvOnce(messages, mc, tools, toolChoice, onDelta, onReasoning, options...)
+		if err == nil {
+			return text, calls, res, nil
+		}
+		fb, ok := modelFallbackFor(mc, err, res, tried)
+		if !ok {
+			return text, calls, res, err
+		}
+		logf("[fallback] %s 被降级（%v），自动改用 %s 重试", mc.Name, err, fb.Name)
+		tried[mc.Name] = true
+		mc = fb
+	}
+}
+
+func callGeminiConvOnce(messages []map[string]interface{}, mc ModelConfig,
 	tools []map[string]interface{}, toolChoice interface{},
 	onDelta, onReasoning func(string), options ...conversationOptions) (string, []ToolCall, *StreamResult, error) {
 	messages = normalizeConversationMessages(messages)
