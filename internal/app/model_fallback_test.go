@@ -20,8 +20,9 @@ func setModelFallbacks(t *testing.T, v string) {
 func TestValidateModelFallbacks(t *testing.T) {
 	ok := []string{
 		"",
+		"gemini-4-neon=gemini-4-helium",
 		"gemini-4-neon=gemini-4-hydrogen",
-		" gemini-4-neon = gemini-4-hydrogen , gemini-4-carbon=gemini-4-hydrogen ",
+		" gemini-4-neon = gemini-4-helium , gemini-4-carbon=gemini-4-helium ",
 	}
 	for _, v := range ok {
 		if err := validateModelFallbacks(v); err != nil {
@@ -54,14 +55,14 @@ func TestPruneModelFallbacks(t *testing.T) {
 }
 
 func TestModelFallbackFor(t *testing.T) {
-	setModelFallbacks(t, "gemini-4-neon=gemini-4-hydrogen")
+	setModelFallbacks(t, "gemini-4-neon=gemini-4-helium")
 	neon := Models["gemini-4-neon"]
 	neon.Name = "gemini-4-neon"
 	dg := &ModelDowngradedError{Requested: "4 Neon", Reported: "Helium", AccountID: 7}
 
 	fb, ok := modelFallbackFor(neon, dg, &StreamResult{}, map[string]bool{})
-	if !ok || fb.Name != "gemini-4-hydrogen" || fb.Upstream != "4 Hydrogen" {
-		t.Fatalf("want hydrogen fallback, got %+v ok=%v", fb, ok)
+	if !ok || fb.Name != "gemini-4-helium" || fb.Upstream != "Helium" {
+		t.Fatalf("want helium fallback, got %+v ok=%v", fb, ok)
 	}
 	if _, ok := modelFallbackFor(neon, &ModelDowngradedError{Requested: "4 Neon", RetryAfter: 1}, &StreamResult{}, map[string]bool{}); !ok {
 		t.Fatal("all-cooling downgrade should also fall back")
@@ -75,14 +76,14 @@ func TestModelFallbackFor(t *testing.T) {
 	if _, ok := modelFallbackFor(neon, dg, &StreamResult{EmittedReasoning: "think"}, map[string]bool{}); ok {
 		t.Fatal("already emitted reasoning must not fall back")
 	}
-	if _, ok := modelFallbackFor(neon, dg, &StreamResult{}, map[string]bool{"gemini-4-hydrogen": true}); ok {
+	if _, ok := modelFallbackFor(neon, dg, &StreamResult{}, map[string]bool{"gemini-4-helium": true}); ok {
 		t.Fatal("tried fallback must not repeat")
 	}
 
 	nt := Models["gemini-4-neon-thinking"]
 	nt.Name = "gemini-4-neon-thinking"
 	fb, ok = modelFallbackFor(nt, dg, &StreamResult{}, map[string]bool{})
-	if !ok || fb.Name != "gemini-4-hydrogen-thinking" {
+	if !ok || fb.Name != "gemini-4-helium-thinking" {
 		t.Fatalf("thinking fallback = %+v ok=%v", fb, ok)
 	}
 
@@ -91,10 +92,17 @@ func TestModelFallbackFor(t *testing.T) {
 	if _, ok := modelFallbackFor(other, dg, &StreamResult{}, map[string]bool{}); ok {
 		t.Fatal("unconfigured model must not fall back")
 	}
+
+	// 旧 ID gemini-4-hydrogen 仍可作为降级目标（兼容老配置）。
+	setModelFallbacks(t, "gemini-4-neon=gemini-4-hydrogen")
+	fb, ok = modelFallbackFor(neon, dg, &StreamResult{}, map[string]bool{})
+	if !ok || fb.Name != "gemini-4-hydrogen" || fb.Upstream != "Helium" {
+		t.Fatalf("legacy hydrogen fallback = %+v ok=%v", fb, ok)
+	}
 }
 
 func TestCallGeminiFallsBackOnDowngrade(t *testing.T) {
-	setModelFallbacks(t, "gemini-4-neon=gemini-4-hydrogen")
+	setModelFallbacks(t, "gemini-4-neon=gemini-4-helium")
 	oldGen := generateWithFiles
 	t.Cleanup(func() { generateWithFiles = oldGen })
 	var names []string
@@ -116,7 +124,7 @@ func TestCallGeminiFallsBackOnDowngrade(t *testing.T) {
 	if text != "pong" || len(calls) != 0 {
 		t.Fatalf("text=%q calls=%v", text, calls)
 	}
-	if len(names) != 2 || names[0] != "gemini-4-neon" || names[1] != "gemini-4-hydrogen" {
+	if len(names) != 2 || names[0] != "gemini-4-neon" || names[1] != "gemini-4-helium" {
 		t.Fatalf("calls = %v", names)
 	}
 	if res == nil || res.UpstreamModel != "Helium" {
@@ -143,7 +151,7 @@ func TestCallGeminiNoFallbackWhenUnconfigured(t *testing.T) {
 
 func TestCallGeminiConvFallsBackOnDowngrade(t *testing.T) {
 	resetConversationTestState(t)
-	setModelFallbacks(t, "gemini-4-neon=gemini-4-hydrogen")
+	setModelFallbacks(t, "gemini-4-neon=gemini-4-helium")
 	var names []string
 	stubConversationTestTurn(t, func(prompt string, mc ModelConfig, st *convState) (*StreamResult, error) {
 		names = append(names, mc.Name)
@@ -163,7 +171,7 @@ func TestCallGeminiConvFallsBackOnDowngrade(t *testing.T) {
 	if text != "pong" {
 		t.Fatalf("text=%q", text)
 	}
-	if len(names) != 2 || names[0] != "gemini-4-neon" || names[1] != "gemini-4-hydrogen" {
+	if len(names) != 2 || names[0] != "gemini-4-neon" || names[1] != "gemini-4-helium" {
 		t.Fatalf("calls = %v", names)
 	}
 }

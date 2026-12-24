@@ -15,6 +15,8 @@ func TestHydrogenRouting(t *testing.T) {
 		think      int
 		wantHeader string
 	}{
+		{"gemini-4-helium", 1, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAQ=="},
+		{"gemini-4-helium-thinking", 2, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAg=="},
 		{"gemini-4-hydrogen", 1, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAQ=="},
 		{"gemini-4-hydrogen-thinking", 2, "CAEqEDU2ZmRkMTk5MzEyODE1ZTJ4AYABAg=="},
 	} {
@@ -23,13 +25,13 @@ func TestHydrogenRouting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Paid-account Hydrogen keeps the 3.8 Flash route (upstream #74).
+			// Helium (formerly 4 Hydrogen) keeps the 3.8 Flash route (upstream #74).
 			if name != tc.name || mc.HexID != "56fdd199312815e2" || mc.Mode != 1 ||
-				mc.thinkWire() != tc.think || mc.Upstream != "4 Hydrogen" {
-				t.Fatalf("unexpected Hydrogen route: name=%s config=%+v", name, mc)
+				mc.thinkWire() != tc.think || mc.Upstream != "Helium" {
+				t.Fatalf("unexpected Helium route: name=%s config=%+v", name, mc)
 			}
 			if !modelNeedsLogin(mc) {
-				t.Fatal("Hydrogen must use a signed-in account")
+				t.Fatal("Helium must use a signed-in account")
 			}
 			var header []interface{}
 			if err := json.Unmarshal([]byte(buildModelHeader(mc.HexID, mc.Mode, mc.thinkWire(), "test-uuid")), &header); err != nil {
@@ -56,7 +58,7 @@ func TestHydrogenCookieGateAndModelLists(t *testing.T) {
 			if signedIn {
 				withPoolCookie(t)
 			}
-			for _, name := range []string{"gemini-4-hydrogen", "gemini-4-hydrogen-thinking"} {
+			for _, name := range []string{"gemini-4-helium", "gemini-4-helium-thinking", "gemini-4-hydrogen", "gemini-4-hydrogen-thinking"} {
 				_, _, err := resolveModel(name)
 				if signedIn && err != nil {
 					t.Fatalf("%s: %v", name, err)

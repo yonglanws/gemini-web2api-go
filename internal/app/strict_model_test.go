@@ -192,6 +192,14 @@ func TestModelDowngraded(t *testing.T) {
 		{"gemini-3.8-flash-thinking", "Helium High", false},
 		// 仍要断在词边界：Heliumium 不是 Helium
 		{"gemini-4-hydrogen", "Heliumium", true},
+		// 2026-12-25：4 Hydrogen 已下线，规范 ID 改为 gemini-4-helium（旧 ID 仍作为别名）
+		{"gemini-4-helium", "Helium", false},
+		{"gemini-4-helium", "Helium High", false},
+		{"gemini-4-helium-thinking", "Helium High", false},
+		{"gemini-4-helium", "4 Hydrogen", false},
+		{"gemini-4-helium", "Hydrogen", false},
+		{"gemini-4-helium", "3.5 Flash-Lite", true},
+		{"gemini-4-helium", "4 Neon", true},
 		// #176（2026-12-18 实测）：上游省掉代际前缀，回报 "Neon" / "Neon High"、"Carbon High"、"Hydrogen"
 		{"gemini-4-neon", "Neon", false},
 		{"gemini-4-neon-thinking", "Neon High", false},

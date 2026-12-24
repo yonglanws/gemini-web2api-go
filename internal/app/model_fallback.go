@@ -4,7 +4,7 @@ package app
 // （*ModelDowngradedError：这一档额度用完，或者全池都在冷却）默认直接回 429。
 // 配了 model_fallbacks 之后，自动改用配置里的下一个模型重发：
 //
-//	gemini-4-neon=gemini-4-hydrogen
+//	gemini-4-neon=gemini-4-helium
 //
 // 多个用逗号分隔，可以链式（A=B,B=C）。键和值都用 Models 里的模型名（基础名，
 // 不带 -thinking 后缀）；请求的是思考档（-thinking / -thinking-medium）时自动换成
