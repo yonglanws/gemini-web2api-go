@@ -131,6 +131,17 @@ func upstreamRejectedTooLarge(raw string, promptBytes int) bool {
 // 界线在 75-78 万之间，取 70 万留余量；100 万字节起上游直接拒（见 upstreamRejectedTooLarge）。
 const promptInlineMaxBytes = 700000
 
+// gqInlineMaxBytes 是 GraphQL 协议下的内联正文上限（query.text 直发，不走附件）。
+// 2026-12-25 实测 78 万字节内联 GraphQL 6~10s 出字、10~13s 完成，没有撞老 StreamGenerate 的 70 万墙。
+const gqInlineMaxBytes = 1500000
+
+func effectiveInlineMax() int {
+	if rtCfg().GraphQLAPI {
+		return gqInlineMaxBytes
+	}
+	return promptInlineMaxBytes
+}
+
 // inlinePromptBudget 把 max_prompt_bytes 夹到硬上限以内。面板允许填到 1000 万（存过的值
 // 不能因为收紧范围就校验失败、整份配置作废），所以在用的地方夹。
 func inlinePromptBudget(setting int) int {

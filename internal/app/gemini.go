@@ -844,7 +844,19 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		tier = accountTier(cookieStr, sapisid, xsrfToken, proxyURL, authUser)
 		noteAccountTier(cookieID, tier)
 	}
-	needCtxFile, limitErr := routePrompt(prompt, rtCfg().MaxPromptBytes, cookieStr != "", tier)
+	var needCtxFile bool
+	var limitErr error
+	if rtCfg().GraphQLAPI && mc.Tool == 0 {
+		// GraphQL 直接内联 query.text（不转附件、不吃老协议 70 万字节内联墙），免费号仍按免费上下文上限保护。
+		if e := freeContextError(prompt, cookieStr != "", tier); e != nil {
+			limitErr = e
+		} else if len(prompt) > gqInlineMaxBytes {
+			limitErr = &PromptTooLongError{Kind: limitInlineMax, Bytes: len(prompt), Budget: gqInlineMaxBytes, HasCookie: cookieStr != "", Tier: tier}
+		}
+		needCtxFile = false
+	} else {
+		needCtxFile, limitErr = routePrompt(prompt, rtCfg().MaxPromptBytes, cookieStr != "", tier)
+	}
 	if limitErr != nil {
 		return attrib(limitErr)
 	}
@@ -1068,6 +1080,14 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 
 	// 新协议（#43）：同一个 inner，只换传输层；返回的 raw 已包成老格式，下面的判断原样适用。
 	useWC := rtCfg().WebChannel
+	// GraphQL WebChannel（新版网页客户端协议，graphql_api.go）：文本生成且不带附件时走它。
+	useGQ := rtCfg().GraphQLAPI && mc.Tool == 0 && len(files) == 0 && prompt != ""
+	gqP := gqTurnParams{
+		HexID: mc.HexID, Mode: mode, ThinkLevel: gqThinkLevel(tw),
+		Smart:   false,
+		Cookie:  cookieStr, SAPISID: sapisid, AuthUser: authUser, ProxyURL: proxyURL,
+		Prompt:  prompt, AccountID: cookieID,
+	}
 	wcReq := wcRequest{
 		Inner: wcInnerWithoutPrompt(inner), Prompt: prompt,
 		HexID: mc.HexID, Mode: mode, Think: mc.thinkWire(),
@@ -1079,7 +1099,11 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		var ttfb int64
 		var setCookie []string
 		var err error
-		if useWC {
+		if useGQ {
+			gqP.Cookie = cookieStr
+			gqP.AccountID = cookieID
+			statusCode, raw, ttfb, setCookie, err = doGraphQLRequest(gqP, lineCB)
+		} else if useWC {
 			wcReq.Cookie = cookieStr
 			statusCode, raw, ttfb, setCookie, err = doWebChannelRequest(wcReq, proxyURL, lineCB)
 		} else {
@@ -1101,11 +1125,22 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			res.Emitted, res.EmittedReasoning = tracker.emitted, rtracker.emitted
 			return res, err
 		}
+		// GraphQL 首字超时判挂起：转成降级错误，走换号冷却与 model_fallbacks，不在这里反复重试。
+		var gse *GraphQLStuckError
+		if errors.As(err, &gse) {
+			logf("[graphql] 账号 #%d 在 %s 上 %s 未产出正文，判降级换号", cookieID, mc.Upstream, gqFirstTextTimeout())
+			res, _ := attrib(nil)
+			res.Emitted, res.EmittedReasoning = tracker.emitted, rtracker.emitted
+			return res, &ModelDowngradedError{Requested: mc.Upstream, Reported: "upstream stalled (no text output)", AccountID: cookieID}
+		}
 		if err != nil {
 			lastErr = err
 			// 出错话术不记进代理健康度：匿名直连也一样出，跟出口无关，算进去会误熔断。
 			// 空闲超时同理不记：首字节已经到了（出口通的），是上游开流后自己卡住，不是出口的锅。
-			if pickedOK && !errors.Is(err, errUpstreamFailureReply) && !errors.Is(err, errIdleTimeout) {
+			// 模型自身超时/挂起（context.DeadlineExceeded）不是出口不通，不记出口失败——
+			// 否则 Neon 额度耗尽挂起几次就把好出口熔断，账号被迫改绑别的出口（出口混用→限流）。
+			if pickedOK && !errors.Is(err, errUpstreamFailureReply) && !errors.Is(err, errIdleTimeout) &&
+				!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errUpstreamTimeout) {
 				recordProxyResult(picked.ID, false, err.Error())
 			}
 			// 已经往客户端吐过内容就不能重试，否则会重复（思考链也算吐过）。
@@ -1177,9 +1212,9 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 				break
 			}
 			lastErr = fmt.Errorf("upstream returned no content frame (raw %d bytes)", len(raw))
-			if pickedOK {
+			if pickedOK && !useGQ {
 				// 记进代理健康度：1155 跟出口质量强相关（干净出口 60+ 次 0 发生，
-				// 脏出口一天约 9 次），连续踩中说明这个出口该歇了。
+				// 脏出口一天约 9 次），连续踩中说明这个出口该歇了。GraphQL 空正文是模型侧行为，不记出口。
 				recordProxyResult(picked.ID, false, lastErr.Error())
 			}
 			if tracker.emitted != "" || rtracker.emitted != "" {

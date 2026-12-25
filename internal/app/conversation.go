@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -535,12 +536,42 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 
 	t0 := time.Now()
 	var lastErr error
+	// GraphQL WebChannel（登录号、非媒体工具）：模型选择明确、无需防挂槽，见 graphql_api.go。
+	useGQ := rtCfg().GraphQLAPI && mc.Tool == 0 && conv.isLogin && conv.cookie != "" && prompt != ""
+	gqP := gqTurnParams{
+		HexID: mc.HexID, Mode: mode, ThinkLevel: gqThinkLevel(tw),
+		Smart:   false,
+		Cookie:  conv.cookie, SAPISID: conv.sapisid, AuthUser: conv.authuser, ProxyURL: proxyURL,
+		Prompt:  prompt, TurnIdx: conv.turn + 1, AccountID: conv.accountID,
+	}
 	for attempt := 0; attempt < rtCfg().RetryAttempts; attempt++ {
-		statusCode, raw, ttfb, setCookie, err := doGeminiRequest(endpoint, body, geminiHeaders, proxyURL, lineCB)
+		var statusCode int
+		var raw []byte
+		var ttfb int64
+		var setCookie []string
+		var err error
+		if useGQ {
+			convID, fpVer := "", ""
+			if conv.turn > 0 && gqIsKnownConv(conv.cid) {
+				convID, fpVer = conv.cid, conv.tok26
+			}
+			gqP.Cookie = conv.cookie
+			gqP.ConvID, gqP.FpVer = convID, fpVer
+			gqP.TurnIdx = conv.turn + 1
+			gqP.AccountID = conv.accountID
+			statusCode, raw, ttfb, setCookie, err = doGraphQLRequest(gqP, lineCB)
+		} else {
+			statusCode, raw, ttfb, setCookie, err = doGeminiRequest(endpoint, body, geminiHeaders, proxyURL, lineCB)
+		}
 		if len(setCookie) > 0 && conv.cookie != "" {
 			if merged := mergeSetCookie(conv.cookie, setCookie); merged != conv.cookie {
 				conv.cookie = merged
 			}
+		}
+		// GraphQL 首字超时判挂起：直接当降级交给上层换号/降级，不在这几轮里重等。
+		var gse *GraphQLStuckError
+		if errors.As(err, &gse) {
+			err = &ModelDowngradedError{Requested: mc.Upstream, Reported: "upstream stalled (no text output)", AccountID: conv.accountID}
 		}
 		// 降级：同一个号重试还是降级，直接交给上层（见 gemini.go 同一处）。
 		var mde *ModelDowngradedError
@@ -563,7 +594,10 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 				lastErr = fmt.Errorf("upstream HTTP %d: %s", statusCode, truncate(string(raw), 160))
 			}
 			// 出错话术跟出口无关，不记进代理健康度
-			if pickedOK && !errors.Is(err, errUpstreamFailureReply) {
+			if useGQ {
+				// GraphQL 的空响应/HTTP 非 200 由模型侧决定，别因此熔断出口
+			} else if pickedOK && !errors.Is(err, errUpstreamFailureReply) && !errors.Is(err, context.DeadlineExceeded) &&
+				!errors.Is(err, errUpstreamTimeout) {
 				recordProxyResult(p.ID, false, lastErr.Error())
 			}
 			if tracker.emitted != "" || rtracker.emitted != "" {
@@ -677,9 +711,9 @@ func callGeminiConvOnce(messages []map[string]interface{}, mc ModelConfig,
 		logf("[conv] 续接命中 turn=%d，只发 %d 字节（新增 %d 条消息，历史留服务端）", conv.turn, len(prompt), len(messages)-prefixLen)
 	}
 	// 多轮不转附件，正文超过硬上限就报错。挑号之前判，免得白占一个号。
-	if len(prompt) > promptInlineMaxBytes {
+	if im := effectiveInlineMax(); len(prompt) > im {
 		return "", nil, &StreamResult{}, &PromptTooLongError{
-			Kind: limitInlineMax, Bytes: len(prompt), Budget: promptInlineMaxBytes, HasCookie: hasCookie()}
+			Kind: limitInlineMax, Bytes: len(prompt), Budget: im, HasCookie: hasCookie()}
 	}
 
 	// strict_model 换号只对新会话做：续接的会话绑死在原来的号上，降级了只记冷却、

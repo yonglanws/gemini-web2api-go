@@ -68,7 +68,7 @@ func loadProxies() {
 }
 
 // 连续失败到这个次数就把代理熔断，等冷却期过了再放回池子。
-const proxyFailThreshold = 5
+const proxyFailThreshold = 12
 
 // proxyUsable 判断这条代理现在能不能用。
 //

@@ -43,6 +43,9 @@ type xsrfEntry struct {
 	token   string
 	pushID  string // 上传文件用的 Push-ID 头
 	pctx    string // 上传文件用的 X-Client-Pctx 头
+	// GraphQL WebChannel 需要的页面参数，跟 XSRF 同页取，免得抓两次 /app
+	serverToken string // "PI9WOb"
+	apiKey      string // "d2zJAe"
 	fetched time.Time
 	// refreshing：后台提前刷新已经在跑，别再起第二个。
 	refreshing bool
@@ -70,6 +73,11 @@ var snlm0eRe = regexp.MustCompile(`"SNlM0e":"([^"]{10,200})"`)
 var pushIDRe = regexp.MustCompile(`"qKIAYe":"([^"]{4,400})"`)
 
 var pctxRe = regexp.MustCompile(`"Ylro7b":"([^"]{4,400})"`)
+
+var (
+	gqServerTokenRe = regexp.MustCompile(`"PI9WOb":"([^"]+)"`)
+	gqAPIKeyRe      = regexp.MustCompile(`"d2zJAe":"(AIza[^"]+)"`)
+)
 
 // cookieKey 用 cookie 的短摘要当缓存键，避免把整串凭证塞进 map key。
 func cookieKey(cookie string) string {
@@ -339,6 +347,12 @@ func fetchPageTokens(cookie string, authuser int, proxyURL string) (xsrfEntry, e
 	}
 	if p := pctxRe.FindSubmatch(body); p != nil {
 		e.pctx = string(p[1])
+	}
+	if p := gqServerTokenRe.FindSubmatch(body); p != nil {
+		e.serverToken = string(p[1])
+	}
+	if p := gqAPIKeyRe.FindSubmatch(body); p != nil {
+		e.apiKey = string(p[1])
 	}
 	return e, nil
 }

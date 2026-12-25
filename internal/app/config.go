@@ -84,6 +84,11 @@ type Config struct {
 	// strict_model 判定请求的模型全池被降级（额度用完）时，自动改用降级模型重发。
 	// 空 = 不降级（默认）。见 model_fallback.go。
 	ModelFallbacks string `json:"model_fallbacks"`
+	// GraphQLAPI 开启后用新版网页的 GraphQL WebChannel（executeGraphqlStream）发文本请求，默认关。
+	// 见 graphql_api.go。
+	GraphQLAPI bool `json:"graphql_api"`
+	// GraphQLFirstTextSec 是 GraphQL 请求发出后等首段正文的最长秒数，超时判上游挂起（换号/降级），默认 45。
+	GraphQLFirstTextSec int `json:"graphql_first_text_sec"`
 }
 
 var (
@@ -123,6 +128,7 @@ func defaultConfig() Config {
 		// 实测上游的墙在约 13 万 UTF-8 字节：129,950 字节中英文各 3/3 过，
 		// 135,990 字节各 1/3，141,920 字节各 1/3。取 128000 留一点余量。
 		MaxPromptBytes:         128000,
+		GraphQLFirstTextSec:    30,
 		MultiTurn:              false,
 		AutoDeleteConversation: false,
 		AnonFirst:              false,

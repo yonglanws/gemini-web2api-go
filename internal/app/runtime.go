@@ -94,6 +94,12 @@ type RuntimeConfig struct {
 	// strict_model 判定请求的模型全池被降级（*ModelDowngradedError）时，自动改用降级模型
 	// 重发。空 = 不降级（默认）。见 model_fallback.go。
 	ModelFallbacks string `json:"model_fallbacks"`
+	// GraphQLAPI 开启后文本生成走新版网页的 GraphQL WebChannel（graphql_api.go），
+	// 模型选择更准、首字更快。默认 false 保持老 StreamGenerate。附件/媒体工具仍走老路。
+	GraphQLAPI bool `json:"graphql_api"`
+	// GraphQLFirstTextSec 是 GraphQL 请求发出后等首段正文的最长秒数（0 = 不启用该看门狗），默认 45。
+	// 部分号某模型额度耗尽时上游只路由不产出，等满总超时会白白拖几分钟。
+	GraphQLFirstTextSec int `json:"graphql_first_text_sec"`
 }
 
 const runtimeConfigKey = "runtime_config"
@@ -140,6 +146,8 @@ func initRuntimeConfig() {
 		StreamIdleTimeoutSec:   cfg.StreamIdleTimeoutSec,
 		ImageFallbackModels:    cfg.ImageFallbackModels,
 		ModelFallbacks:         cfg.ModelFallbacks,
+		GraphQLAPI:             cfg.GraphQLAPI,
+		GraphQLFirstTextSec:    cfg.GraphQLFirstTextSec,
 	}
 	replaceRetiredDefault(&base)
 	pruneImageFallbackModels(&base)
@@ -206,6 +214,7 @@ func validateRuntimeConfig(c RuntimeConfig) error {
 		{"strict_model_cooldown_min", c.StrictModelCooldownMin, 0, 10080},
 		{"stream_keepalive_sec", c.StreamKeepaliveSec, 0, 300},
 		{"stream_idle_timeout_sec", c.StreamIdleTimeoutSec, 0, 600},
+		{"graphql_first_text_sec", c.GraphQLFirstTextSec, 0, 600},
 	} {
 		if r.v < r.min || r.v > r.max {
 			return fmt.Errorf("%s=%d 超出允许范围 [%d, %d]", r.name, r.v, r.min, r.max)
