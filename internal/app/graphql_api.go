@@ -231,8 +231,9 @@ type gqTurnParams struct {
 	SAPISID    string
 	AuthUser   int
 	ProxyURL   string
-	Prompt     string
-	AccountID  int64
+	Prompt      string
+	AccountID   int64
+	Attachments []gqAttachment
 	// 多轮续接（可选）
 	ConvID   string
 	FpVer    string
@@ -381,6 +382,18 @@ func gqWrapLegacyLine(text, reason, model, hexID, convID, reqID, fpVer string, f
 
 var gqCaps = []interface{}{"AST", "SIMPLIFIED_CONVERSATION_TURN_CONTRACT", "MULTI_MODE_PICKER", "IN_CHAT_PROMO_INLINE", "IN_CHAT_PROMO_OVERLAY", "IN_CHAT_PROMO_MODAL", "REMY_CONFIRMATION_BOOKING_CARD"}
 
+type gqAttachment struct {
+	Name string `json:"name"`
+	Blob gqBlob `json:"blob"`
+}
+
+type gqBlob struct {
+	FileType string `json:"fileType"`
+	MimeType string `json:"mimeType"`
+	BlobID   string `json:"blobId"`
+	CacheKey string `json:"cacheKey"`
+}
+
 func gqRequestTemplate(p gqTurnParams, text, turnID string, forInitial bool) map[string]interface{} {
 	m := map[string]interface{}{
 		"interfaceLocale":            map[string]interface{}{"languageCode": "en"},
@@ -400,6 +413,9 @@ func gqRequestTemplate(p gqTurnParams, text, turnID string, forInitial bool) map
 	}
 	if !forInitial {
 		m["isPersonalContextDisabled"] = false
+	}
+	if !forInitial && len(p.Attachments) > 0 {
+		m["query"].(map[string]interface{})["attachments"] = p.Attachments
 	}
 	if p.ConvID != "" {
 		m["conversationContinuationIdentifiers"] = map[string]interface{}{
@@ -659,7 +675,31 @@ func doGraphQLRequest(p gqTurnParams, onLine func(string) error) (int, []byte, i
 		return 0, nil, 0, setCookie, err
 	}
 
-	// 实测 initialRequest 与 start 连发（不等 initialResponse 确认）也能稳定建会话，省约 0.3~0.5s 等待。
+	// 等 initialRequest 的服务端确认（initialResponse）再发正文：实测不等确认抢发在续接轮会
+	// 时序竞争导致上游不产出（卡到首字超时）。通常 150~250ms 就到，超 2s 兜底照发。
+	initAckDeadline := time.After(2 * time.Second)
+waitAck:
+	for {
+		select {
+		case it, ok := <-events:
+			if !ok {
+				return 0, nil, 0, setCookie, errors.New("graphql 下行在 initialRequest 后关闭")
+			}
+			ps := string(it.payload)
+			if strings.Contains(ps, "initialResponse") {
+				break waitAck
+			}
+			if strings.Contains(ps, `"__sm__"`) {
+				if e := wcParseStatus(it.payload); e != nil {
+					return e.httpStatus(), []byte(e.Error()), 0, setCookie, nil
+				}
+			}
+		case <-initAckDeadline:
+			break waitAck
+		case <-ctx.Done():
+			return 0, nil, 0, setCookie, fmt.Errorf("graphql 等待会话确认超时: %w", ctx.Err())
+		}
+	}
 
 	tmpl := gqRequestTemplate(p, p.Prompt, turnID, false)
 	vars := map[string]interface{}{

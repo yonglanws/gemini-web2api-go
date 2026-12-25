@@ -609,6 +609,8 @@ func streamGenerateWithFiles(prompt, latest string, mc ModelConfig, pending []pe
 	return res, err
 }
 
+func signedInForTier(cookie string) bool { return cookie != "" }
+
 func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pendingUpload,
 	onDelta, onReasoning func(string), exclude map[int64]bool) (*StreamResult, error) {
 	var files []fileRef
@@ -847,13 +849,21 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	var needCtxFile bool
 	var limitErr error
 	if rtCfg().GraphQLAPI && mc.Tool == 0 {
-		// GraphQL 直接内联 query.text（不转附件、不吃老协议 70 万字节内联墙），免费号仍按免费上下文上限保护。
-		if e := freeContextError(prompt, cookieStr != "", tier); e != nil {
-			limitErr = e
-		} else if len(prompt) > gqInlineMaxBytes {
-			limitErr = &PromptTooLongError{Kind: limitInlineMax, Bytes: len(prompt), Budget: gqInlineMaxBytes, HasCookie: cookieStr != "", Tier: tier}
+		// GraphQL 内联安全上限约 100 万字节（实测 95 万正常、120 万会被上游静默丢空）。
+		// 超过 100 万但账号有上下文余量时转成 message.txt 附件上传（GraphQL query.attachments）。
+		if !signedInForTier(cookieStr) || !largeContextTier(tier) {
+			if e := freeContextError(prompt, cookieStr != "", tier); e != nil {
+				limitErr = e
+			} else if len(prompt) > gqInlineMaxBytes {
+				limitErr = &PromptTooLongError{Kind: limitInlineMax, Bytes: len(prompt), Budget: gqInlineMaxBytes, HasCookie: cookieStr != "", Tier: tier}
+			}
+		} else {
+			if n := contextTokens(prompt); n > paidContextTokens {
+				limitErr = &PromptTooLongError{Kind: limitPaidContext, Bytes: len(prompt), Tokens: n, Budget: paidContextTokens, HasCookie: true, Tier: tier}
+			} else if len(prompt) > gqInlineMaxBytes {
+				needCtxFile = true
+			}
 		}
-		needCtxFile = false
 	} else {
 		needCtxFile, limitErr = routePrompt(prompt, rtCfg().MaxPromptBytes, cookieStr != "", tier)
 	}
@@ -1081,12 +1091,22 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 	// 新协议（#43）：同一个 inner，只换传输层；返回的 raw 已包成老格式，下面的判断原样适用。
 	useWC := rtCfg().WebChannel
 	// GraphQL WebChannel（新版网页客户端协议，graphql_api.go）：文本生成且不带附件时走它。
-	useGQ := rtCfg().GraphQLAPI && mc.Tool == 0 && len(files) == 0 && prompt != ""
+	useGQ := rtCfg().GraphQLAPI && mc.Tool == 0 && prompt != "" && allTextFiles(files)
 	gqP := gqTurnParams{
 		HexID: mc.HexID, Mode: mode, ThinkLevel: gqThinkLevel(tw),
 		Smart:   false,
 		Cookie:  cookieStr, SAPISID: sapisid, AuthUser: authUser, ProxyURL: proxyURL,
 		Prompt:  prompt, AccountID: cookieID,
+	}
+	for _, f := range files {
+		mt := f.Mime
+		if mt == "" {
+			mt = "text/plain"
+		}
+		gqP.Attachments = append(gqP.Attachments, gqAttachment{
+			Name: f.Name,
+			Blob: gqBlob{FileType: "FILE_TYPE_TEXT", MimeType: mt, BlobID: f.Ref, CacheKey: uuidNew()},
+		})
 	}
 	wcReq := wcRequest{
 		Inner: wcInnerWithoutPrompt(inner), Prompt: prompt,
@@ -2009,4 +2029,17 @@ func probeGemini(prompt, proxyURL string) ProbeResult {
 	res.ResponseText = truncate(text, 200)
 	res.Diagnostic = "调用成功。延迟 / 内容见上面字段。"
 	return res
+}
+
+
+func allTextFiles(files []fileRef) bool {
+	for _, f := range files {
+		if f.Kind != 3 && f.Kind != 0 {
+			return false
+		}
+		if f.Mime != "" && !strings.HasPrefix(f.Mime, "text/") && !strings.Contains(f.Mime, "json") {
+			return false
+		}
+	}
+	return true
 }

@@ -133,7 +133,7 @@ const promptInlineMaxBytes = 700000
 
 // gqInlineMaxBytes 是 GraphQL 协议下的内联正文上限（query.text 直发，不走附件）。
 // 2026-12-25 实测 78 万字节内联 GraphQL 6~10s 出字、10~13s 完成，没有撞老 StreamGenerate 的 70 万墙。
-const gqInlineMaxBytes = 1500000
+const gqInlineMaxBytes = 1000000
 
 func effectiveInlineMax() int {
 	if rtCfg().GraphQLAPI {

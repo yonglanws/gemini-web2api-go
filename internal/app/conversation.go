@@ -712,6 +712,10 @@ func callGeminiConvOnce(messages []map[string]interface{}, mc ModelConfig,
 	}
 	// 多轮不转附件，正文超过硬上限就报错。挑号之前判，免得白占一个号。
 	if im := effectiveInlineMax(); len(prompt) > im {
+		// GraphQL 下首轮超大 prompt 改走单轮附件上传（query.attachments），避免超内联上限直接报错。
+		if rtCfg().GraphQLAPI {
+			return callGemini(prompt, prompt, mc, tools, nil, onDelta, onReasoning)
+		}
 		return "", nil, &StreamResult{}, &PromptTooLongError{
 			Kind: limitInlineMax, Bytes: len(prompt), Budget: im, HasCookie: hasCookie()}
 	}
