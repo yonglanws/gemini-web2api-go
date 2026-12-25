@@ -100,6 +100,13 @@ type RuntimeConfig struct {
 	// GraphQLFirstTextSec 是 GraphQL 请求发出后等首段正文的最长秒数（0 = 不启用该看门狗），默认 45。
 	// 部分号某模型额度耗尽时上游只路由不产出，等满总超时会白白拖几分钟。
 	GraphQLFirstTextSec int `json:"graphql_first_text_sec"`
+	// BotguardTokens 是 GraphQL 请求可选携带的 botguard 令牌池（JSON 数组 [{"bg":"...","salt":"..."}]）。
+	// 留空时自动读 /data/botguard_tokens.json（由外部定时刷新脚本写入，改文件不用重启/改配置）。空则不携带。
+	BotguardTokens string `json:"botguard_tokens"`
+	// BotguardSidecar 是本地 BotGuard 微服务地址（按每条 prompt 现场铸 token，与网页端一致）；留空则只用文件池。
+	BotguardSidecar string `json:"botguard_sidecar"`
+	// GraphQLHedgeSec 是首字对冲秒数：首请求超过该秒数仍未出字时起第二条全新会话并跑，先出字者胜出，另一条立即取消。0=关闭。
+	GraphQLHedgeSec int `json:"graphql_hedge_sec"`
 }
 
 const runtimeConfigKey = "runtime_config"
@@ -148,6 +155,9 @@ func initRuntimeConfig() {
 		ModelFallbacks:         cfg.ModelFallbacks,
 		GraphQLAPI:             cfg.GraphQLAPI,
 		GraphQLFirstTextSec:    cfg.GraphQLFirstTextSec,
+		BotguardTokens:         cfg.BotguardTokens,
+		BotguardSidecar:        cfg.BotguardSidecar,
+		GraphQLHedgeSec:        cfg.GraphQLHedgeSec,
 	}
 	replaceRetiredDefault(&base)
 	pruneImageFallbackModels(&base)
@@ -215,6 +225,7 @@ func validateRuntimeConfig(c RuntimeConfig) error {
 		{"stream_keepalive_sec", c.StreamKeepaliveSec, 0, 300},
 		{"stream_idle_timeout_sec", c.StreamIdleTimeoutSec, 0, 600},
 		{"graphql_first_text_sec", c.GraphQLFirstTextSec, 0, 600},
+		{"graphql_hedge_sec", c.GraphQLHedgeSec, 0, 600},
 	} {
 		if r.v < r.min || r.v > r.max {
 			return fmt.Errorf("%s=%d 超出允许范围 [%d, %d]", r.name, r.v, r.min, r.max)

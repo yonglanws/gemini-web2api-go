@@ -30,6 +30,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,8 @@ var (
 	gqConvMu     sync.Mutex
 	gqKnownConvs = map[string]time.Time{}
 )
+
+var gqLogSeq atomic.Int64
 
 func gqPageTokens(cookie string, authuser int, proxyURL string) (*gqTokens, error) {
 	key := xsrfKey(cookie, authuser)
@@ -74,7 +77,7 @@ func gqPageTokens(cookie string, authuser int, proxyURL string) (*gqTokens, erro
 	xsrfMu.Unlock()
 
 	e, err := doXSRFFlight("xsrf:"+key, func() (xsrfEntry, error) {
-		return fetchAppTokensFn(cookie, authuser, proxyURL)
+		return fetchPageTokensFn(cookie, authuser, proxyURL)
 	})
 	if err != nil {
 		return nil, err
@@ -231,9 +234,11 @@ type gqTurnParams struct {
 	SAPISID    string
 	AuthUser   int
 	ProxyURL   string
-	Prompt      string
-	AccountID   int64
-	Attachments []gqAttachment
+	Prompt           string
+	AccountID        int64
+	Attachments      []gqAttachment
+	BotguardResponse string
+	BotguardSalt     string
 	// 多轮续接（可选）
 	ConvID   string
 	FpVer    string
@@ -250,6 +255,43 @@ type gqFrameInfo struct {
 	fpVer   string
 	complete bool
 	failed   bool
+}
+
+
+func gqDebugDescribePayload(pjStr string) string {
+	var pj map[string]interface{}
+	if json.Unmarshal([]byte(pjStr), &pj) != nil {
+		return "bad-json"
+	}
+	data, _ := pj["data"].(map[string]interface{})
+	gen, _ := data["generate"].(map[string]interface{})
+	if gen == nil {
+		keys := []string{}
+		for k := range pj { keys = append(keys, k) }
+		for k := range data { keys = append(keys, "data."+k) }
+		b, _ := json.Marshal(pj)
+		return fmt.Sprintf("non-generate keys=%v raw=%s", keys, truncate(string(b), 300))
+	}
+	phase, _ := gen["phase"].(string)
+	out := fmt.Sprintf("phase=%s", phase)
+	if turn, ok := gen["turn"].(map[string]interface{}); ok {
+		if resp, ok := turn["response"].(map[string]interface{}); ok {
+			rk := []string{}
+			for k := range resp { rk = append(rk, k) }
+			out += fmt.Sprintf(" respKeys=%v", rk)
+			if mrs, ok := resp["modelResponses"].([]interface{}); ok && len(mrs) > 0 {
+				if m0, ok := mrs[0].(map[string]interface{}); ok {
+					mk := []string{}
+					for k, v := range m0 {
+						vb, _ := json.Marshal(v)
+						mk = append(mk, fmt.Sprintf("%s(len=%d)", k, len(vb)))
+					}
+					out += fmt.Sprintf(" m0Keys=%v", mk)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func gqParseGeneratePayload(pjStr string) (gqFrameInfo, bool) {
@@ -417,6 +459,10 @@ func gqRequestTemplate(p gqTurnParams, text, turnID string, forInitial bool) map
 	if !forInitial && len(p.Attachments) > 0 {
 		m["query"].(map[string]interface{})["attachments"] = p.Attachments
 	}
+	if p.BotguardResponse != "" {
+		m["botguardResponse"] = p.BotguardResponse
+		m["botguardSalt"] = p.BotguardSalt
+	}
 	if p.ConvID != "" {
 		m["conversationContinuationIdentifiers"] = map[string]interface{}{
 			"conversationId":   p.ConvID,
@@ -456,6 +502,88 @@ func gqThinkLevel(tw int) string {
 	}
 }
 
+
+var gqStallMu sync.Mutex
+
+type gqStallRec struct {
+	until time.Time
+	n     int
+}
+
+var gqStallMap = map[string]gqStallRec{}
+
+func gqStallKey(acctID int64, hex string) string { return fmt.Sprintf("%d|%s", acctID, hex) }
+
+func gqMarkStall(acctID int64, hex string) {
+	if acctID <= 0 {
+		return
+	}
+	gqStallMu.Lock()
+	defer gqStallMu.Unlock()
+	k := gqStallKey(acctID, hex)
+	r := gqStallMap[k]
+	r.n++
+	// 短时避让：30s 起，连续挂起翻倍到最多 3 分钟；成功一次立即清除，绝不长锁账号。
+	sec := 30 * r.n
+	if sec > 180 {
+		sec = 180
+	}
+	r.until = time.Now().Add(time.Duration(sec) * time.Second)
+	gqStallMap[k] = r
+}
+
+func gqClearStall(acctID int64, hex string) {
+	if acctID <= 0 {
+		return
+	}
+	gqStallMu.Lock()
+	delete(gqStallMap, gqStallKey(acctID, hex))
+	gqStallMu.Unlock()
+}
+
+// gqSkipStalled 叠加近期 GraphQL 挂起的号到排除集，但保证池里至少还剩一个未排除的启用号。
+func gqSkipStalled(exclude map[int64]bool, hex string) map[int64]bool {
+	gqStallMu.Lock()
+	defer gqStallMu.Unlock()
+	now := time.Now()
+	cands := []int64{}
+	for k, r := range gqStallMap {
+		if r.until.Before(now) {
+			continue
+		}
+		parts := strings.SplitN(k, "|", 2)
+		if len(parts) != 2 || parts[1] != hex {
+			continue
+		}
+		var id int64
+		fmt.Sscanf(parts[0], "%d", &id)
+		if id <= 0 || exclude[id] {
+			continue
+		}
+		cands = append(cands, id)
+	}
+	if len(cands) == 0 {
+		return exclude
+	}
+	// 计算启用的非排除号总数（不含本次要排除的），避免把可用号全排掉触发全池降级
+	totalEnabled := 0
+	for _, a := range accountList() {
+		if a.Status == "enabled" {
+			totalEnabled++
+		}
+	}
+	out := make(map[int64]bool, len(exclude)+len(cands))
+	for k, v := range exclude {
+		out[k] = v
+	}
+	for _, id := range cands {
+		if totalEnabled-len(out)-1 >= 1 {
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // doGraphQLRequest 发一次 GraphQL 生成，返回与老 doGeminiRequest 对齐的结果。
 // lineCB 每收到一帧（老 wrb.fr 行）调用一次；lineCB 返回错误（如 strict_model 降级、出错话术）则中断并返回该错误。
 // gqFirstTextTimeout 是 GraphQL 发出 prompt 后等「首段正文」的最长秒数。部分号 Neon 额度耗尽时
@@ -463,13 +591,184 @@ func gqThinkLevel(tw int) string {
 func gqFirstTextTimeout() time.Duration {
 	sec := rtCfg().GraphQLFirstTextSec
 	if sec <= 0 {
-		return 0
+		return 45 * time.Second
 	}
 	return time.Duration(sec) * time.Second
 }
 
+
+var bgSidecarHTTP = &http.Client{
+	Timeout: 3 * time.Second,
+	Transport: &http.Transport{
+		Proxy:               nil, // sidecar 在本机/网桥回环，绝不走代理
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
+
+// fetchSidecarBotguard 向本机常驻 BotGuard sidecar 请求与当前 prompt 对应的新铸 token。
+// 网页端每次发消息都会现场 attestTurn(queryText)，预铸且 queryText 不匹配的 token 容易被静默限速。
+func fetchSidecarBotguard(rawURL, prompt string) (string, string, int64) {
+	if rawURL == "" {
+		return "", "", 0
+	}
+	t0 := time.Now()
+	body, _ := json.Marshal(map[string]string{"text": prompt})
+	req, err := http.NewRequest("POST", rawURL, bytes.NewReader(body))
+	if err != nil {
+		return "", "", 0
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := bgSidecarHTTP.Do(req)
+	if err != nil {
+		return "", "", time.Since(t0).Milliseconds()
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != 200 {
+		return "", "", time.Since(t0).Milliseconds()
+	}
+	var r struct {
+		Bg   string `json:"bg"`
+		Salt string `json:"salt"`
+	}
+	if json.Unmarshal(b, &r) != nil || r.Bg == "" {
+		return "", "", time.Since(t0).Milliseconds()
+	}
+	return r.Bg, r.Salt, time.Since(t0).Milliseconds()
+}
+
+// doGraphQLRequest 带首字竞速对冲：首请求超过 hedge_sec 未产出正文时并发起第二条全新会话，先出字者胜出。
 func doGraphQLRequest(p gqTurnParams, onLine func(string) error) (int, []byte, int64, []string, error) {
+	hedgeSec := rtCfg().GraphQLHedgeSec
+	if hedgeSec <= 0 {
+		return doGraphQLAttempt(context.Background(), p, onLine)
+	}
+	hedgeDelay := time.Duration(hedgeSec) * time.Second
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+
+	type gqRes struct {
+		st   int
+		raw  []byte
+		ttfb int64
+		sc   []string
+		err  error
+	}
+
+	var mu sync.Mutex
+	winnerID := int32(0)
+
+	runOne := func(id int32, ctx context.Context, otherCancel context.CancelFunc) <-chan gqRes {
+		ch := make(chan gqRes, 1)
+		go func() {
+			var cb func(string) error
+			if onLine != nil {
+				cb = func(line string) error {
+					mu.Lock()
+					defer mu.Unlock()
+					w := winnerID
+					if w == 0 && line != "" {
+						winnerID = id
+						w = id
+						otherCancel()
+					}
+					if w != id {
+						return errors.New("hedge superseded")
+					}
+					return onLine(line)
+				}
+			}
+			st, raw, ttfb, sc, err := doGraphQLAttempt(ctx, p, cb)
+			if err == nil && len(raw) > 0 {
+				mu.Lock()
+				if winnerID == 0 {
+					winnerID = id
+					otherCancel()
+				}
+				mu.Unlock()
+			}
+			ch <- gqRes{st, raw, ttfb, sc, err}
+		}()
+		return ch
+	}
+
+	ch1 := runOne(1, ctx1, cancel2)
+	var ch2 <-chan gqRes
+	secondStarted := false
+	timer := time.NewTimer(hedgeDelay)
+	defer timer.Stop()
+	tCh := timer.C
+
+	var lastRes gqRes
+	for ch1 != nil || ch2 != nil {
+		select {
+		case r := <-ch1:
+			ch1 = nil
+			lastRes = r
+			mu.Lock()
+			w := winnerID
+			mu.Unlock()
+			if w == 1 || (w == 0 && ch2 == nil && secondStarted) {
+				return r.st, r.raw, r.ttfb, r.sc, r.err
+			}
+			if w == 0 && ch2 == nil && !secondStarted {
+				// 1 在 hedge 计时前自己失败了：立即起 2 提前对冲
+				secondStarted = true
+				tCh = nil
+				ch2 = runOne(2, ctx2, cancel1)
+			}
+		case r := <-ch2:
+			ch2 = nil
+			lastRes = r
+			mu.Lock()
+			w := winnerID
+			mu.Unlock()
+			if w == 2 {
+				return r.st, r.raw, r.ttfb, r.sc, r.err
+			}
+			if w == 0 && ch1 == nil {
+				return r.st, r.raw, r.ttfb, r.sc, r.err
+			}
+		case <-tCh:
+			tCh = nil
+			mu.Lock()
+			w := winnerID
+			mu.Unlock()
+			if w == 0 && !secondStarted {
+				secondStarted = true
+				logf("[hedge] GraphQL 首字 %dms 未出，启动第二条并发对冲会话（authuser=%d）", hedgeSec*1000, p.AuthUser)
+				ch2 = runOne(2, ctx2, cancel1)
+			}
+		}
+	}
+	return lastRes.st, lastRes.raw, lastRes.ttfb, lastRes.sc, lastRes.err
+}
+
+func doGraphQLAttempt(ctx context.Context, p gqTurnParams, onLine func(string) error) (int, []byte, int64, []string, error) {
 	startAt := time.Now()
+	bgSource := "preset"
+	if p.BotguardResponse == "" {
+		if u := rtCfg().BotguardSidecar; u != "" {
+			var scMs int64
+			p.BotguardResponse, p.BotguardSalt, scMs = fetchSidecarBotguard(u, p.Prompt)
+			if p.BotguardResponse != "" {
+				bgSource = fmt.Sprintf("sidecar(%dms)", scMs)
+			}
+		}
+		if p.BotguardResponse == "" {
+			p.BotguardResponse, p.BotguardSalt = pickBotguardToken()
+			if p.BotguardResponse != "" {
+				bgSource = "pool"
+			} else {
+				bgSource = "none"
+			}
+		}
+	}
 	tok, err := gqPageTokens(p.Cookie, p.AuthUser, p.ProxyURL)
 	if err != nil {
 		return 0, nil, 0, nil, err
@@ -478,7 +777,7 @@ func doGraphQLRequest(p gqTurnParams, onLine func(string) error) (int, []byte, i
 	if timeout <= 0 {
 		timeout = 180 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	hc := gqHTTPClient(p.ProxyURL)
 	sapisid := p.SAPISID
@@ -499,6 +798,7 @@ func doGraphQLRequest(p gqTurnParams, onLine func(string) error) (int, []byte, i
 		scMu.Unlock()
 	}
 
+	gqLogID := gqLogSeq.Add(1)
 	// 1) 握手
 	rid := int64(10000 + rand.Intn(80000))
 	hsURL := fmt.Sprintf("%s?VER=8&$httpHeaders=%s&RID=%d&CVER=22&X-HTTP-Session-Id=gsessionid&zx=%s&t=1",
@@ -544,6 +844,7 @@ func doGraphQLRequest(p gqTurnParams, onLine func(string) error) (int, []byte, i
 		return nil
 	}()
 	gsid := hsResp.Header.Get("X-HTTP-Session-Id")
+	logf("[graphql #%d] acct=%d hex=%s think=%s bg=%s 握手 %.0fms sid=%v gsid=%v", gqLogID, p.AuthUser, p.HexID, p.thinkLevel(), bgSource, float64(time.Since(startAt).Milliseconds()), sid != "", gsid != "")
 	if sid == "" || gsid == "" {
 		return 502, []byte("graphql handshake missing session"), 0, setCookie, nil
 	}
@@ -654,7 +955,15 @@ func doGraphQLRequest(p gqTurnParams, onLine func(string) error) (int, []byte, i
 	attemptID := uuidNew()
 	turnID := fmt.Sprintf("client:chat:[\"document-%s\",\"attempt\",\"%s\",\"%d\"]", docID, attemptID, turnIdx)
 
-	initTemplate := gqRequestTemplate(p, "", turnID, true)
+	// initialRequest 和 start 各自使用一枚全新的 botguard token：init 模板 text 为空串，start 是真实 prompt，
+	// 避免同一枚一次性 token 用两次（被当重放静默挂起）或 initialRequest 不带（降信任进慢车道）。
+	pInit := p
+	if u := rtCfg().BotguardSidecar; u != "" {
+		if bgI, saltI, _ := fetchSidecarBotguard(u, ""); bgI != "" {
+			pInit.BotguardResponse, pInit.BotguardSalt = bgI, saltI
+		}
+	}
+	initTemplate := gqRequestTemplate(pInit, "", turnID, true)
 	initReq := map[string]interface{}{
 		"sessionRequest": map[string]interface{}{
 			"initialRequest": map[string]interface{}{
@@ -672,8 +981,10 @@ func doGraphQLRequest(p gqTurnParams, onLine func(string) error) (int, []byte, i
 		},
 	}
 	if err := post(0, initReq); err != nil {
+		logf("[graphql #%d] ofs=0 err %v", gqLogID, err)
 		return 0, nil, 0, setCookie, err
 	}
+	logf("[graphql #%d] ofs=0 已发（GET ready），等 initialResponse...", gqLogID)
 
 	// 等 initialRequest 的服务端确认（initialResponse）再发正文：实测不等确认抢发在续接轮会
 	// 时序竞争导致上游不产出（卡到首字超时）。通常 150~250ms 就到，超 2s 兜底照发。
@@ -687,6 +998,7 @@ waitAck:
 			}
 			ps := string(it.payload)
 			if strings.Contains(ps, "initialResponse") {
+				logf("[graphql #%d] 收到 initialResponse（+%dms）", gqLogID, time.Since(startAt).Milliseconds())
 				break waitAck
 			}
 			if strings.Contains(ps, `"__sm__"`) {
@@ -695,6 +1007,7 @@ waitAck:
 				}
 			}
 		case <-initAckDeadline:
+			logf("[graphql #%d] 等 initialResponse 超时兜底发正文", gqLogID)
 			break waitAck
 		case <-ctx.Done():
 			return 0, nil, 0, setCookie, fmt.Errorf("graphql 等待会话确认超时: %w", ctx.Err())
@@ -722,8 +1035,10 @@ waitAck:
 		},
 	}
 	if err := post(1, startReq); err != nil {
+		logf("[graphql #%d] ofs=1 err %v", gqLogID, err)
 		return 0, nil, 0, setCookie, err
 	}
+	logf("[graphql #%d] ofs=1 start 已发（prompt %d 字节），开始收帧", gqLogID, len(p.Prompt))
 
 	// 4) 收下行帧并转成老 wrb.fr 行
 	var raw strings.Builder
@@ -733,6 +1048,7 @@ waitAck:
 	graphConvID := ""
 	graphFP := ""
 	graphReqID := ""
+	lastDbgPhase := ""
 	firstLimit := gqFirstTextTimeout()
 	tFirst := time.NewTimer(time.Hour)
 	if firstLimit > 0 {
@@ -793,7 +1109,16 @@ waitAck:
 				}
 				fi, ok := gqParseGeneratePayload(pjStr)
 				if !ok {
+					if os.Getenv("GQ_DEBUG_FRAMES") != "" {
+						logf("[graphql #%d DBG] unparsed: %s", gqLogID, truncate(pjStr, 300))
+					}
 					continue
+				}
+				if os.Getenv("GQ_DEBUG_FRAMES") != "" {
+					if fi.text == "" || fi.phase != lastDbgPhase {
+						logf("[graphql #%d DBG] +%dms phase=%s tlen=%d rlen=%d model=%s | %s", gqLogID, time.Since(startAt).Milliseconds(), fi.phase, len(fi.text), len(fi.reason), fi.model, gqDebugDescribePayload(pjStr))
+						lastDbgPhase = fi.phase
+					}
 				}
 				if fi.convID != "" {
 					graphConvID = fi.convID
@@ -844,6 +1169,8 @@ waitAck:
 					}
 				}
 				if fi.phase == "COMPLETED" {
+					gqClearStall(p.AccountID, p.HexID)
+					logf("[graphql #%d] 完成（model=%s）：首字 %dms，总 %dms，正文 %d 字节，归因账号 authuser=%d", gqLogID, fi.model, ttfbOrValue(ttfb, startAt), time.Since(startAt).Milliseconds(), len(lastText), p.AuthUser)
 					return 200, []byte(raw.String()), ttfbOrValue(ttfb, startAt), setCookie, nil
 				}
 			}
@@ -855,8 +1182,11 @@ waitAck:
 		case <-tFirst.C:
 			// 已吐过正文就不掐；只在还没出正文时判定上游卡住（额度/挂起）。
 			if lastText == "" {
+				gqMarkStall(p.AccountID, p.HexID)
+				logf("[graphql #%d] 首字超时（%s 无正文），判瞬时失败重试（acct 避让标记）", gqLogID, firstLimit)
+				// 不当 ModelDowngradedError（那会触发 300 分钟模型冷却把全池锁死），按瞬时错误重试。
 				return 0, []byte(raw.String()), ttfbOrValue(ttfb, startAt), setCookie,
-					&GraphQLStuckError{AccountID: p.AccountID}
+					fmt.Errorf("%w: graphql 首字超过 %s 未产出，按瞬时抖动重试", errIdleTimeout, firstLimit)
 			}
 		case <-ctx.Done():
 			return 0, []byte(raw.String()), ttfbOrValue(ttfb, startAt), setCookie, fmt.Errorf("graphql 超时（%s）: %w", timeout, errUpstreamTimeout)
@@ -893,11 +1223,83 @@ func uuidNew() string {
 }
 
 
-// GraphQLStuckError 表示 GraphQL 请求发出后长时间只路由不出正文（多为该模型额度见底/挂起）。
-type GraphQLStuckError struct {
-	AccountID int64
+
+
+func gqSkipStalledIfOn(exclude map[int64]bool, hex string) map[int64]bool {
+	if !rtCfg().GraphQLAPI {
+		return exclude
+	}
+	return gqSkipStalled(exclude, hex)
 }
 
-func (e *GraphQLStuckError) Error() string {
-	return fmt.Sprintf("graphql 超过 %s 未产出正文（上游挂起）", gqFirstTextTimeout())
+
+type bgTokenPair struct {
+	Bg   string `json:"bg"`
+	Salt string `json:"salt"`
+}
+
+var (
+	bgTokMu    sync.Mutex
+	bgTokList  []bgTokenPair
+	bgTokIdx   int
+	bgTokMod   time.Time
+	bgTokLoaded bool
+)
+
+func loadBotguardTokens() []bgTokenPair {
+	// 优先读运行时配置里的令牌 JSON；留空则读 /data/botguard_tokens.json（由 sidecar 定时刷新，mtime 未变时返回缓存列表）。
+	raw := strings.TrimSpace(rtCfg().BotguardTokens)
+	if raw != "" {
+		var wrap struct {
+			Tokens []bgTokenPair `json:"tokens"`
+		}
+		var list []bgTokenPair
+		if json.Unmarshal([]byte(raw), &wrap) == nil && len(wrap.Tokens) > 0 {
+			return wrap.Tokens
+		}
+		if json.Unmarshal([]byte(raw), &list) == nil && len(list) > 0 {
+			return list
+		}
+		return nil
+	}
+	path := "/data/botguard_tokens.json"
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	bgTokMu.Lock()
+	needReload := !bgTokLoaded || !fi.ModTime().Equal(bgTokMod)
+	cached := bgTokList
+	bgTokMu.Unlock()
+	if !needReload {
+		return cached
+	}
+	if b, err := os.ReadFile(path); err == nil {
+		var wrap struct {
+			Tokens []bgTokenPair `json:"tokens"`
+		}
+		if json.Unmarshal(b, &wrap) == nil && len(wrap.Tokens) > 0 {
+			bgTokMu.Lock()
+			bgTokList = wrap.Tokens
+			bgTokMod = fi.ModTime()
+			bgTokLoaded = true
+			bgTokMu.Unlock()
+			return wrap.Tokens
+		}
+	}
+	return cached
+}
+
+var bgPickMu sync.Mutex
+
+func pickBotguardToken() (string, string) {
+	list := loadBotguardTokens()
+	if len(list) == 0 {
+		return "", ""
+	}
+	bgPickMu.Lock()
+	defer bgPickMu.Unlock()
+	t := list[bgTokIdx%len(list)]
+	bgTokIdx++
+	return t.Bg, t.Salt
 }

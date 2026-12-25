@@ -89,6 +89,9 @@ type Config struct {
 	GraphQLAPI bool `json:"graphql_api"`
 	// GraphQLFirstTextSec 是 GraphQL 请求发出后等首段正文的最长秒数，超时判上游挂起（换号/降级），默认 45。
 	GraphQLFirstTextSec int `json:"graphql_first_text_sec"`
+	BotguardTokens      string `json:"botguard_tokens"`
+	BotguardSidecar     string `json:"botguard_sidecar"`
+	GraphQLHedgeSec     int    `json:"graphql_hedge_sec"`
 }
 
 var (
@@ -128,7 +131,9 @@ func defaultConfig() Config {
 		// 实测上游的墙在约 13 万 UTF-8 字节：129,950 字节中英文各 3/3 过，
 		// 135,990 字节各 1/3，141,920 字节各 1/3。取 128000 留一点余量。
 		MaxPromptBytes:         128000,
-		GraphQLFirstTextSec:    30,
+		GraphQLFirstTextSec:    45,
+		BotguardSidecar:        "http://host.docker.internal:18299/mint",
+		GraphQLHedgeSec:        10,
 		MultiTurn:              false,
 		AutoDeleteConversation: false,
 		AnonFirst:              false,

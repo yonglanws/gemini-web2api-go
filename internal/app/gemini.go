@@ -637,7 +637,7 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 		acct = a
 	} else if !anonFirstEligible(mc, len(pending) > 0) || tokensExceed(prompt, freeContextTokens) {
 		// 匿名优先也不走匿名：正文超过匿名的上限，只有付费号读得下
-		a, s, err := pickAccountForModel(mc, skipFreeAccountsFor(prompt, exclude))
+		a, s, err := pickAccountForModel(mc, gqSkipStalledIfOn(skipFreeAccountsFor(prompt, exclude), mc.HexID))
 		if err != nil {
 			return &StreamResult{}, err
 		}
@@ -1144,14 +1144,6 @@ func streamGenerateOnce(prompt, latest string, mc ModelConfig, pending []pending
 			// 带上已发出的部分：调用方据此判断还能不能换号重来
 			res.Emitted, res.EmittedReasoning = tracker.emitted, rtracker.emitted
 			return res, err
-		}
-		// GraphQL 首字超时判挂起：转成降级错误，走换号冷却与 model_fallbacks，不在这里反复重试。
-		var gse *GraphQLStuckError
-		if errors.As(err, &gse) {
-			logf("[graphql] 账号 #%d 在 %s 上 %s 未产出正文，判降级换号", cookieID, mc.Upstream, gqFirstTextTimeout())
-			res, _ := attrib(nil)
-			res.Emitted, res.EmittedReasoning = tracker.emitted, rtracker.emitted
-			return res, &ModelDowngradedError{Requested: mc.Upstream, Reported: "upstream stalled (no text output)", AccountID: cookieID}
 		}
 		if err != nil {
 			lastErr = err

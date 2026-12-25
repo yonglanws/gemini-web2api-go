@@ -566,12 +566,11 @@ func streamGenerateConv(prompt string, mc ModelConfig, conv *convState,
 		if len(setCookie) > 0 && conv.cookie != "" {
 			if merged := mergeSetCookie(conv.cookie, setCookie); merged != conv.cookie {
 				conv.cookie = merged
+				if useGQ && conv.accountID > 0 {
+					// GraphQL 下发的轮换票写回账号库，避免后续请求用旧票被节流（与单轮路径一致）。
+					updateAccountCookie(conv.accountID, merged)
+				}
 			}
-		}
-		// GraphQL 首字超时判挂起：直接当降级交给上层换号/降级，不在这几轮里重等。
-		var gse *GraphQLStuckError
-		if errors.As(err, &gse) {
-			err = &ModelDowngradedError{Requested: mc.Upstream, Reported: "upstream stalled (no text output)", AccountID: conv.accountID}
 		}
 		// 降级：同一个号重试还是降级，直接交给上层（见 gemini.go 同一处）。
 		var mde *ModelDowngradedError
@@ -733,7 +732,7 @@ func callGeminiConvOnce(messages []map[string]interface{}, mc ModelConfig,
 			// 恒无，所以第二个参数传 false）。必须在调用前短路：挑号会更新
 			// last_used_at，调了不用等于白占一轮。
 			if !anonFirstEligible(mc, false) || tokensExceed(prompt, freeContextTokens) {
-				a, _, perr := pickAccountForModel(mc, skipFreeAccountsFor(prompt, exclude))
+				a, _, perr := pickAccountForModel(mc, gqSkipStalledIfOn(skipFreeAccountsFor(prompt, exclude), mc.HexID))
 				if perr != nil {
 					// 换号时已经没号可挑：上一个号是取不到 XSRF，就报它，别说成降级
 					var unusable *convAccountUnusableError

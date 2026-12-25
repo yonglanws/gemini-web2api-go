@@ -1,0 +1,21 @@
+[Unit]
+Description=gemini-web2api BotGuard live mint sidecar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ylws
+Group=Users
+Environment=HOME=/home/ylws
+Environment=PATH=/home/ylws/.nvm/versions/node/v22.22.2/bin:/usr/local/bin:/usr/bin:/bin
+Environment=BG_PROXY=http://127.0.0.1:7921
+Environment=BG_SIDECAR_PORT=18299
+ExecStart=/home/ylws/.nvm/versions/node/v22.22.2/bin/node /vol2/1000/gemini-web2api/bg_tools/sidecar.js
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
